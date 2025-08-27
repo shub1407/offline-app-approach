@@ -8,7 +8,9 @@ export default function RootLayout() {
     <Suspense fallback={<Text>Loading...</Text>}>
       <SQLiteProvider databaseName="mydb.db" useSuspense>
         <DatabaseProvider>
-          <Stack />
+          <Stack screenOptions={{ headerShown: false }}>
+            <Stack.Screen name="index" />
+          </Stack>
         </DatabaseProvider>
       </SQLiteProvider>
     </Suspense>

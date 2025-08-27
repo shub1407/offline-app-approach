@@ -1,5 +1,5 @@
 import { migration001 } from "./001_initial"
-
-export const migrations = [migration001]
+import { migration002 } from "./002_add_category"
+export const migrations = [migration001, migration002]
 
 //helper function

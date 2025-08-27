@@ -45,7 +45,7 @@ export class MigrationRunner {
     console.log(`Checking if version ${version} is alraedy applied`)
     console.log("data of schema table: ", data)
 
-    if (data.version) {
+    if (data?.version) {
       return true
     }
     return false
@@ -71,6 +71,7 @@ export class MigrationRunner {
     await this.initialiseMigrationTable()
 
     const sortedMigrations = migrations.sort((a, b) => a.version - b.version)
+    console.log("sorted migrations:: ", sortedMigrations)
     let migrationRun = 0
 
     try {
