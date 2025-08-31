@@ -7,11 +7,12 @@ export const migration001 = {
     try {
       await db.execAsync(`
         CREATE TABLE IF NOT EXISTS notes(
-            id INTEGER PRIMARY KEY,
+            id TEXT PRIMARY KEY,
             title TEXT NOT NULL,
             content TEXT,
             created_at INTEGER DEFAULT ${Date.now()},
-            updated_at INTEGER DEFAULT ${Date.now()}
+            updated_at INTEGER DEFAULT ${Date.now()},
+            is_deleted INTEGER DEFAULT 0
         )
         
         `)

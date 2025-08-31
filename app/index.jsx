@@ -1,450 +1,587 @@
-import { Ionicons } from "@expo/vector-icons"
-import { useEffect, useState } from "react"
+import { useState } from "react"
 import {
+  ActivityIndicator,
   Alert,
-  Dimensions,
+  FlatList,
+  KeyboardAvoidingView,
   Modal,
+  Platform,
   ScrollView,
-  StatusBar,
   StyleSheet,
   Text,
   TextInput,
   TouchableOpacity,
   View,
 } from "react-native"
-import useNotes from "../src/hooks/useNotes"
+import { useForegroundSync } from "../src/hooks/useForegroundSync"
+import { useNotes } from "../src/hooks/useNotes"
+import { generateUUID } from "../src/utils/uuid"
 
-const { width } = Dimensions.get("window")
+const NotesPage = () => {
+  // Modal state
+  const [isModalVisible, setIsModalVisible] = useState(false)
+  const [editingNote, setEditingNote] = useState(null)
+  const [title, setTitle] = useState("")
+  const [content, setContent] = useState("")
 
-export default function Root() {
+  // Use custom hook
   const {
     notes,
     loading,
-    fetchNotes,
-    createNotes,
-    updateNotes,
-    deleteNoteByID,
-    test,
+    error,
+    isReady,
+    syncState,
+    createNote,
+    updateNote,
+    deleteNote,
+    refreshNotes,
+    total,
   } = useNotes()
 
-  const [saving, setSaving] = useState(false)
-  const [title, setTitle] = useState("")
-  const [content, setContent] = useState("")
-  const [showAddModal, setShowAddModal] = useState(false)
-  const [selectedNote, setSelectedNote] = useState(null)
-  const [showNoteModal, setShowNoteModal] = useState(false)
+  const { triggerSync } = useForegroundSync()
 
-  async function handleCreateNote() {
-    if (!title.trim() || !content.trim()) {
-      Alert.alert("Error", "Please fill in both title and content")
+  const openCreateModal = () => {
+    setEditingNote(null)
+    setTitle("")
+    setContent("")
+    setIsModalVisible(true)
+  }
+
+  const openEditModal = (note) => {
+    setEditingNote(note)
+    setTitle(note.title)
+    setContent(note.content)
+    setIsModalVisible(true)
+  }
+
+  const closeModal = () => {
+    setIsModalVisible(false)
+    setEditingNote(null)
+    setTitle("")
+    setContent("")
+  }
+
+  const saveNote = async () => {
+    if (!title.trim()) {
+      Alert.alert("Error", "Please enter a title")
       return
     }
 
-    setSaving(true)
     try {
-      await createNotes({ title, content })
-      setTitle("")
-      setContent("")
-      setShowAddModal(false)
-      Alert.alert("Success", "Note created successfully!")
+      if (editingNote) {
+        // Update existing note
+        const updatedData = {
+          ...editingNote,
+          title: title.trim(),
+          content: content.trim(),
+          updated_at: Date.now(),
+        }
+
+        await updateNote(updatedData)
+        console.log(`✏️ Updated note: ${updatedData.title}`)
+      } else {
+        // Create new note
+        const newNoteData = {
+          id: generateUUID(),
+          title: title.trim(),
+          content: content.trim(),
+          created_at: Date.now(),
+          updated_at: Date.now(),
+        }
+
+        await createNote(newNoteData)
+        console.log(`📝 Created note: ${newNoteData.title}`)
+      }
+
+      closeModal()
+
+      // Auto-sync if possible
+      if (syncState.isConnected && !syncState.isSyncing) {
+        setTimeout(() => {
+          triggerSync().catch((error) => {
+            console.error("Auto-sync failed:", error)
+          })
+        }, 1000)
+      }
     } catch (error) {
-      Alert.alert("Error", "Failed to create note")
+      console.error("Failed to save note:", error)
+      Alert.alert("Error", "Failed to save note")
     }
-    setSaving(false)
   }
 
-  const handleNotePress = (note) => {
-    setSelectedNote(note)
-    setShowNoteModal(true)
-  }
-
-  const handleDeleteNote = async (noteId) => {
-    Alert.alert("Delete Note", "Are you sure you want to delete this note?", [
-      { text: "Cancel", style: "cancel" },
-      {
-        text: "Delete",
-        style: "destructive",
-        onPress: async () => {
-          try {
-            console.log("Notes id:: ", noteId)
-            await deleteNoteByID(noteId)
-            setShowNoteModal(false)
-            Alert.alert("Success", "Note deleted successfully!")
-          } catch (error) {
-            Alert.alert("Error", "Failed to delete note")
-          }
+  const handleDeleteNote = async (note) => {
+    Alert.alert(
+      "Delete Note",
+      `Are you sure you want to delete "${note.title}"?`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Delete",
+          style: "destructive",
+          onPress: () => performDelete(note),
         },
-      },
-    ])
+      ]
+    )
   }
 
-  const formatDate = (dateString) => {
-    const date = new Date(dateString)
-    return date.toLocaleDateString("en-US", {
-      month: "short",
-      day: "numeric",
-      year: "numeric",
-    })
+  const performDelete = async (note) => {
+    try {
+      await deleteNote(note.id)
+      console.log(`🗑️ Deleted note: ${note.title}`)
+
+      // Auto-sync if possible
+      if (syncState.isConnected && !syncState.isSyncing) {
+        setTimeout(() => {
+          triggerSync().catch((error) => {
+            console.error("Auto-sync failed:", error)
+          })
+        }, 1000)
+      }
+    } catch (error) {
+      console.error("Failed to delete note:", error)
+      Alert.alert("Error", "Failed to delete note")
+    }
   }
 
-  useEffect(() => {
-    console.log("Notes updated:", notes)
-  }, [notes])
+  const getSyncStatusIcon = (note) => {
+    switch (note.sync_status) {
+      case "synced":
+        return "✅"
+      case "pending_create":
+        return "📤"
+      case "pending_update":
+        return "🔄"
+      case "pending_delete":
+        return "🗑️"
+      default:
+        return "⏳"
+    }
+  }
+
+  const formatDate = (timestamp) => {
+    const date = new Date(timestamp)
+    const now = new Date()
+    const diff = now.getTime() - date.getTime()
+    const minutes = Math.floor(diff / 60000)
+    const hours = Math.floor(diff / 3600000)
+    const days = Math.floor(diff / 86400000)
+
+    if (minutes < 1) return "Just now"
+    if (minutes < 60) return `${minutes}m ago`
+    if (hours < 24) return `${hours}h ago`
+    if (days < 30) return `${days}d ago`
+    return date.toLocaleDateString()
+  }
+
+  const renderNote = ({ item: note }) => (
+    <View style={styles.noteCard}>
+      <TouchableOpacity
+        style={styles.noteContent}
+        onPress={() => openEditModal(note)}
+        activeOpacity={0.7}
+      >
+        <View style={styles.noteHeader}>
+          <Text style={styles.noteTitle} numberOfLines={1}>
+            {note.title}
+          </Text>
+          <View style={styles.noteActions}>
+            <Text style={styles.syncIcon}>{getSyncStatusIcon(note)}</Text>
+            <TouchableOpacity
+              style={styles.deleteButton}
+              onPress={() => handleDeleteNote(note)}
+              hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+            >
+              <Text style={styles.deleteIcon}>🗑️</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+
+        {note.content ? (
+          <Text style={styles.notePreview} numberOfLines={2}>
+            {note.content}
+          </Text>
+        ) : (
+          <Text style={styles.noContent}>No content</Text>
+        )}
+
+        <View style={styles.noteFooter}>
+          <Text style={styles.noteDate}>{formatDate(note.updated_at)}</Text>
+          {note.cloud_id && <Text style={styles.cloudIcon}>☁️</Text>}
+        </View>
+      </TouchableOpacity>
+    </View>
+  )
+
+  // Loading state
+  if (!isReady) {
+    return (
+      <View style={styles.loadingContainer}>
+        <ActivityIndicator size="large" color="#007AFF" />
+        <Text style={styles.loadingText}>Loading notes...</Text>
+      </View>
+    )
+  }
+
+  // Error state
+  if (error) {
+    return (
+      <View style={styles.errorContainer}>
+        <Text style={styles.errorIcon}>⚠️</Text>
+        <Text style={styles.errorTitle}>Something went wrong</Text>
+        <Text style={styles.errorMessage}>{error}</Text>
+        <TouchableOpacity style={styles.retryButton} onPress={refreshNotes}>
+          <Text style={styles.retryButtonText}>Try Again</Text>
+        </TouchableOpacity>
+      </View>
+    )
+  }
 
   return (
     <View style={styles.container}>
-      <StatusBar barStyle="light-content" backgroundColor="#6366f1" />
-
       {/* Header */}
       <View style={styles.header}>
-        <Text style={styles.headerTitle}>My Notes</Text>
-        <Text style={styles.headerSubtitle}>{notes.length} notes</Text>
+        <View>
+          <Text style={styles.headerTitle}>My Notes</Text>
+          <Text style={styles.headerSubtitle}>
+            {total} note{total !== 1 ? "s" : ""}
+          </Text>
+        </View>
+        <View style={styles.headerActions}>
+          <View
+            style={[
+              styles.syncIndicator,
+              {
+                backgroundColor: syncState.isConnected ? "#34C759" : "#FF3B30",
+              },
+            ]}
+          />
+          <TouchableOpacity style={styles.addButton} onPress={openCreateModal}>
+            <Text style={styles.addButtonText}>+ Add</Text>
+          </TouchableOpacity>
+        </View>
       </View>
 
       {/* Notes List */}
-      <ScrollView
-        style={styles.scrollView}
+      <FlatList
+        data={notes}
+        keyExtractor={(item) => item.id}
+        renderItem={renderNote}
+        refreshing={loading}
+        onRefresh={refreshNotes}
+        contentContainerStyle={styles.listContainer}
         showsVerticalScrollIndicator={false}
-      >
-        {loading ? (
-          <View style={styles.loadingContainer}>
-            <Text style={styles.loadingText}>Loading your notes...</Text>
-          </View>
-        ) : notes.length === 0 ? (
-          <View style={styles.emptyContainer}>
-            <Ionicons name="document-outline" size={64} color="#9ca3af" />
+        ListEmptyComponent={
+          <View style={styles.emptyState}>
+            <Text style={styles.emptyIcon}>📝</Text>
             <Text style={styles.emptyTitle}>No notes yet</Text>
             <Text style={styles.emptySubtitle}>
               Tap the + button to create your first note
             </Text>
           </View>
-        ) : (
-          <View style={styles.notesGrid}>
-            {notes.map((note, index) => (
-              <TouchableOpacity
-                key={note.id}
-                style={[
-                  styles.noteCard,
-                  { backgroundColor: getNoteColor(index) },
-                ]}
-                onPress={() => handleNotePress(note)}
-                activeOpacity={0.8}
-              >
-                <Text style={styles.noteTitle} numberOfLines={2}>
-                  {note.title}
-                </Text>
-                <Text style={styles.noteContent} numberOfLines={4}>
-                  {note.content}
-                </Text>
-                <View style={styles.noteFooter}>
-                  <Text style={styles.noteDate}>
-                    {note.created_at ? formatDate(note.created_at) : "Today"}
-                  </Text>
-                </View>
-              </TouchableOpacity>
-            ))}
-          </View>
-        )}
-      </ScrollView>
+        }
+      />
 
-      {/* Floating Action Button */}
-      <TouchableOpacity
-        style={styles.fab}
-        onPress={() => setShowAddModal(true)}
-        activeOpacity={0.8}
-      >
-        <Ionicons name="add" size={28} color="white" />
-      </TouchableOpacity>
+      {/* Sync Status Bar */}
+      {syncState.isSyncing && (
+        <View style={styles.syncStatus}>
+          <ActivityIndicator size="small" color="#FFFFFF" />
+          <Text style={styles.syncStatusText}>🔄 Syncing notes...</Text>
+        </View>
+      )}
 
-      {/* Add Note Modal */}
+      {/* Create/Edit Modal */}
       <Modal
-        visible={showAddModal}
+        visible={isModalVisible}
         animationType="slide"
-        presentationStyle="pageSheet"
+        presentationStyle="formSheet"
       >
-        <View style={styles.modalContainer}>
+        <KeyboardAvoidingView
+          style={styles.modalContainer}
+          behavior={Platform.OS === "ios" ? "padding" : "height"}
+        >
           <View style={styles.modalHeader}>
-            <TouchableOpacity
-              onPress={() => setShowAddModal(false)}
-              style={styles.modalCloseButton}
-            >
-              <Ionicons name="close" size={24} color="#6b7280" />
+            <TouchableOpacity onPress={closeModal}>
+              <Text style={styles.modalCancel}>Cancel</Text>
             </TouchableOpacity>
-            <Text style={styles.modalTitle}>New Note</Text>
-            <TouchableOpacity
-              onPress={handleCreateNote}
-              style={styles.modalSaveButton}
-              disabled={saving}
-            >
-              <Text style={styles.modalSaveText}>
-                {saving ? "Saving..." : "Save"}
-              </Text>
+            <Text style={styles.modalTitle}>
+              {editingNote ? "Edit Note" : "New Note"}
+            </Text>
+            <TouchableOpacity onPress={saveNote}>
+              <Text style={styles.modalSave}>Save</Text>
             </TouchableOpacity>
           </View>
 
-          <View style={styles.modalContent}>
+          <ScrollView style={styles.modalContent}>
             <TextInput
               style={styles.titleInput}
-              placeholder="Note title"
-              placeholderTextColor="#9ca3af"
+              placeholder="Note title..."
               value={title}
               onChangeText={setTitle}
-              autoFocus
+              autoFocus={!editingNote}
+              maxLength={100}
             />
+
             <TextInput
               style={styles.contentInput}
-              placeholder="Start writing your note..."
-              placeholderTextColor="#9ca3af"
+              placeholder="Start writing..."
               value={content}
               onChangeText={setContent}
               multiline
               textAlignVertical="top"
             />
-          </View>
-        </View>
-      </Modal>
-
-      {/* View Note Modal */}
-      <Modal
-        visible={showNoteModal}
-        animationType="slide"
-        presentationStyle="pageSheet"
-      >
-        <View style={styles.modalContainer}>
-          <View style={styles.modalHeader}>
-            <TouchableOpacity
-              onPress={() => setShowNoteModal(false)}
-              style={styles.modalCloseButton}
-            >
-              <Ionicons name="close" size={24} color="#6b7280" />
-            </TouchableOpacity>
-            <Text style={styles.modalTitle}>Note</Text>
-            <TouchableOpacity
-              onPress={() => selectedNote && handleDeleteNote(selectedNote.id)}
-              style={styles.modalDeleteButton}
-            >
-              <Ionicons name="trash-outline" size={20} color="#ef4444" />
-            </TouchableOpacity>
-          </View>
-
-          {selectedNote && (
-            <ScrollView style={styles.modalContent}>
-              <Text style={styles.viewNoteTitle}>{selectedNote.title}</Text>
-              <Text style={styles.viewNoteDate}>
-                {selectedNote.created_at
-                  ? formatDate(selectedNote.created_at)
-                  : "Today"}
-              </Text>
-              <Text style={styles.viewNoteContent}>{selectedNote.content}</Text>
-            </ScrollView>
-          )}
-        </View>
+          </ScrollView>
+        </KeyboardAvoidingView>
       </Modal>
     </View>
   )
 }
 
-const getNoteColor = (index) => {
-  const colors = [
-    "#fef3c7", // yellow
-    "#dbeafe", // blue
-    "#d1fae5", // green
-    "#fce7f3", // pink
-    "#e0e7ff", // indigo
-    "#fed7d7", // red
-    "#f0fff4", // mint
-    "#fdf2f8", // rose
-  ]
-  return colors[index % colors.length]
-}
-
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: "#f9fafb",
+    backgroundColor: "#F2F2F7",
+  },
+  loadingContainer: {
+    flex: 1,
+    justifyContent: "center",
+    alignItems: "center",
+    backgroundColor: "#F2F2F7",
+  },
+  loadingText: {
+    marginTop: 16,
+    fontSize: 16,
+    color: "#8E8E93",
+  },
+  errorContainer: {
+    flex: 1,
+    justifyContent: "center",
+    alignItems: "center",
+    backgroundColor: "#F2F2F7",
+    padding: 20,
+  },
+  errorIcon: {
+    fontSize: 48,
+    marginBottom: 16,
+  },
+  errorTitle: {
+    fontSize: 20,
+    fontWeight: "600",
+    color: "#000000",
+    marginBottom: 8,
+  },
+  errorMessage: {
+    fontSize: 16,
+    color: "#8E8E93",
+    textAlign: "center",
+    marginBottom: 24,
+  },
+  retryButton: {
+    backgroundColor: "#007AFF",
+    paddingHorizontal: 24,
+    paddingVertical: 12,
+    borderRadius: 8,
+  },
+  retryButtonText: {
+    color: "#FFFFFF",
+    fontWeight: "600",
+    fontSize: 16,
   },
   header: {
-    backgroundColor: "#6366f1",
-    paddingTop: 50,
-    paddingBottom: 20,
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
     paddingHorizontal: 20,
-    borderBottomLeftRadius: 24,
-    borderBottomRightRadius: 24,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 8,
-    elevation: 5,
+    paddingVertical: 16,
+    paddingTop: Platform.OS === "ios" ? 60 : 20,
+    backgroundColor: "#FFFFFF",
+    borderBottomWidth: 1,
+    borderBottomColor: "#E5E5EA",
   },
   headerTitle: {
     fontSize: 28,
     fontWeight: "bold",
-    color: "white",
-    marginBottom: 4,
+    color: "#000000",
   },
   headerSubtitle: {
     fontSize: 14,
-    color: "#c7d2fe",
-    opacity: 0.8,
+    color: "#8E8E93",
+    marginTop: 2,
   },
-  scrollView: {
-    flex: 1,
-    paddingTop: 20,
-  },
-  loadingContainer: {
+  headerActions: {
+    flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center",
-    paddingTop: 60,
+    gap: 12,
   },
-  loadingText: {
-    fontSize: 16,
-    color: "#6b7280",
+  syncIndicator: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
   },
-  emptyContainer: {
-    alignItems: "center",
-    justifyContent: "center",
-    paddingTop: 60,
-    paddingHorizontal: 40,
-  },
-  emptyTitle: {
-    fontSize: 20,
-    fontWeight: "600",
-    color: "#374151",
-    marginTop: 16,
-    marginBottom: 8,
-  },
-  emptySubtitle: {
-    fontSize: 14,
-    color: "#6b7280",
-    textAlign: "center",
-    lineHeight: 20,
-  },
-  notesGrid: {
+  addButton: {
+    backgroundColor: "#007AFF",
     paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 20,
+  },
+  addButtonText: {
+    color: "#FFFFFF",
+    fontWeight: "600",
+    fontSize: 16,
+  },
+  listContainer: {
+    padding: 16,
     paddingBottom: 100,
   },
   noteCard: {
-    backgroundColor: "white",
-    borderRadius: 16,
-    padding: 16,
+    backgroundColor: "#FFFFFF",
+    borderRadius: 12,
     marginBottom: 12,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.05,
-    shadowRadius: 8,
+    shadowColor: "#000000",
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.1,
+    shadowRadius: 3,
     elevation: 2,
-    borderWidth: 1,
-    borderColor: "#f3f4f6",
-  },
-  noteTitle: {
-    fontSize: 16,
-    fontWeight: "600",
-    color: "#1f2937",
-    marginBottom: 8,
-    lineHeight: 22,
   },
   noteContent: {
+    padding: 16,
+  },
+  noteHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "flex-start",
+    marginBottom: 8,
+  },
+  noteTitle: {
+    fontSize: 18,
+    fontWeight: "600",
+    color: "#000000",
+    flex: 1,
+    marginRight: 12,
+  },
+  noteActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  syncIcon: {
+    fontSize: 16,
+  },
+  deleteButton: {
+    padding: 4,
+  },
+  deleteIcon: {
+    fontSize: 16,
+  },
+  notePreview: {
     fontSize: 14,
-    color: "#4b5563",
+    color: "#8E8E93",
     lineHeight: 20,
+    marginBottom: 12,
+  },
+  noContent: {
+    fontSize: 14,
+    color: "#C7C7CC",
+    fontStyle: "italic",
     marginBottom: 12,
   },
   noteFooter: {
     flexDirection: "row",
-    justifyContent: "flex-end",
+    justifyContent: "space-between",
+    alignItems: "center",
   },
   noteDate: {
     fontSize: 12,
-    color: "#9ca3af",
-    fontWeight: "500",
+    color: "#8E8E93",
   },
-  fab: {
-    position: "absolute",
-    bottom: 24,
-    right: 24,
-    width: 56,
-    height: 56,
-    borderRadius: 28,
-    backgroundColor: "#6366f1",
+  cloudIcon: {
+    fontSize: 12,
+  },
+  emptyState: {
     alignItems: "center",
+    paddingVertical: 60,
+  },
+  emptyIcon: {
+    fontSize: 48,
+    marginBottom: 16,
+  },
+  emptyTitle: {
+    fontSize: 24,
+    fontWeight: "600",
+    color: "#000000",
+    marginBottom: 8,
+  },
+  emptySubtitle: {
+    fontSize: 16,
+    color: "#8E8E93",
+    textAlign: "center",
+    paddingHorizontal: 32,
+  },
+  syncStatus: {
+    position: "absolute",
+    bottom: 100,
+    left: 20,
+    right: 20,
+    backgroundColor: "#007AFF",
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    borderRadius: 8,
+    alignItems: "center",
+    flexDirection: "row",
     justifyContent: "center",
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.15,
-    shadowRadius: 12,
-    elevation: 8,
+    gap: 8,
+  },
+  syncStatusText: {
+    color: "#FFFFFF",
+    fontWeight: "600",
   },
   modalContainer: {
     flex: 1,
-    backgroundColor: "white",
+    backgroundColor: "#FFFFFF",
   },
   modalHeader: {
     flexDirection: "row",
-    alignItems: "center",
     justifyContent: "space-between",
-    paddingHorizontal: 16,
-    paddingTop: 50,
-    paddingBottom: 16,
+    alignItems: "center",
+    paddingHorizontal: 20,
+    paddingVertical: 16,
+    paddingTop: Platform.OS === "ios" ? 60 : 20,
     borderBottomWidth: 1,
-    borderBottomColor: "#f3f4f6",
+    borderBottomColor: "#E5E5EA",
   },
-  modalCloseButton: {
-    padding: 4,
+  modalCancel: {
+    fontSize: 16,
+    color: "#8E8E93",
   },
   modalTitle: {
     fontSize: 18,
     fontWeight: "600",
-    color: "#1f2937",
+    color: "#000000",
   },
-  modalSaveButton: {
-    paddingHorizontal: 16,
-    paddingVertical: 6,
-    backgroundColor: "#6366f1",
-    borderRadius: 8,
-  },
-  modalSaveText: {
-    color: "white",
-    fontSize: 14,
+  modalSave: {
+    fontSize: 16,
     fontWeight: "600",
-  },
-  modalDeleteButton: {
-    padding: 4,
+    color: "#007AFF",
   },
   modalContent: {
     flex: 1,
-    padding: 16,
+    padding: 20,
   },
   titleInput: {
-    fontSize: 20,
+    fontSize: 24,
     fontWeight: "600",
-    color: "#1f2937",
-    marginBottom: 16,
-    paddingVertical: 12,
+    color: "#000000",
     borderBottomWidth: 1,
-    borderBottomColor: "#f3f4f6",
+    borderBottomColor: "#E5E5EA",
+    paddingVertical: 16,
+    marginBottom: 20,
   },
   contentInput: {
     flex: 1,
     fontSize: 16,
-    color: "#374151",
+    color: "#000000",
     lineHeight: 24,
-    paddingTop: 16,
-  },
-  viewNoteTitle: {
-    fontSize: 24,
-    fontWeight: "bold",
-    color: "#1f2937",
-    marginBottom: 8,
-    lineHeight: 32,
-  },
-  viewNoteDate: {
-    fontSize: 14,
-    color: "#6b7280",
-    marginBottom: 24,
-  },
-  viewNoteContent: {
-    fontSize: 16,
-    color: "#374151",
-    lineHeight: 24,
+    minHeight: 400,
   },
 })
+
+export default NotesPage
